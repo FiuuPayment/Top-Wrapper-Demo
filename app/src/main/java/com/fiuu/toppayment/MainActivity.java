@@ -1,12 +1,13 @@
 package com.fiuu.toppayment;
 
-import com.fiuu.toppayment.app.BuildConfig;
+import com.fiuu.tapsdk.TapPaymentResult;
+import com.fiuu.tapsdk.TapPaymentStatus;
+import com.fiuu.tapsdk.TapSDK;
+import com.fiuu.tapsdk.TapTerminalIssue;
+import com.fiuu.tapsdk.TapVoidRequest;
 import com.fiuu.toppayment.app.R;
 
 import android.Manifest;
-import android.animation.ObjectAnimator;
-import android.animation.PropertyValuesHolder;
-import android.animation.ValueAnimator;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -15,7 +16,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.nfc.NfcAdapter;
 import android.os.Bundle;
-import android.os.Handler;
 import android.provider.Settings;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -34,7 +34,6 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -42,13 +41,12 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 
 public class MainActivity extends AppCompatActivity
@@ -58,64 +56,28 @@ public class MainActivity extends AppCompatActivity
     /** Raw digits are accumulated as cents; 7 digits supports up to 99,999.99. */
     private static final int MAX_DIGITS = 7;
 
-    private final String uniqueId = BuildConfig.FASSTAP_UNIQUE_ID;
-
     private TextView amountText;
     private Button chargeButton;
     private Button voidButton;
     private String current = "";
 
-    private Dialog tapCardDialog;
-    private TextView dialogTapSubtitle;
-    private ObjectAnimator glowPulseAnimator;
-    private String orderId;
+    private TextView sdkStatusText;
 
     private Dialog voidTransactionDialog;
-    private TextView dialogVoidSubtitle;
-    private String lastUniqueId = "";
-    private String lastOrderId = "";
-    private String lastAmount = "";
-    private String lastTransId = "";
-    private String lastAid = "";
-    private boolean pendingIsVoid = false;
 
-    /**
-     * True from the moment the signature pad is launched until its result comes back. The SDK's
-     * transaction result can arrive while the user is still signing, so it must be held until
-     * the signature is submitted instead of navigating to the success/fail page immediately.
-     */
-    private boolean awaitingSignature = false;
-    private JSONObject pendingTransactionResult;
-
-    private final ActivityResultLauncher<Intent> signatureResultLauncher =
-            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
-                awaitingSignature = false;
-                if (result.getResultCode() == RESULT_OK) {
-                    Intent data = result.getData();
-                    String path = data != null ? data.getStringExtra("signature_path") : null;
-                    String base64Signature = data != null ? data.getStringExtra("signature_base64") : null;
-                    FasstapManager.getInstance().submitSignature(path, base64Signature);
-                }
-                if (pendingTransactionResult != null) {
-                    JSONObject result2 = pendingTransactionResult;
-                    pendingTransactionResult = null;
-                    handleTransactionResult(result2);
-                }
-            });
+    private final ActivityResultLauncher<String[]> permissionLauncher = registerForActivityResult(
+            new ActivityResultContracts.RequestMultiplePermissions(), this::onPermissionResult);
 
     @Override
     protected void onCreate(Bundle savedInstanceState)
     {
-        getPermissionFasstap();
-        FasstapManager.getInstance().initialiseSdk(MainActivity.this);
-
         super.onCreate(savedInstanceState);
+        // Must run before the Activity is started: the SDK registers its screen launchers here.
+        TapSDK.prepare(this);
+
         // Status bar matches the action bar's background (colorPrimary, which equals
         // colorSurfaceBase's white) so the two form one continuous band instead of a
-        // transparent strip that shows the screen's own background. colorPrimary itself isn't
-        // referenced here because a vendored AAR (libs/topnewroute-debug.aar) shares this app's
-        // namespace and also declares colorPrimary, which excludes it from this module's
-        // compile-time R class even though it still resolves correctly at runtime.
+        // transparent strip that shows the screen's own background.
         int actionBarColor = ContextCompat.getColor(this, R.color.colorSurfaceBase);
         EdgeToEdge.enable(this,
                 SystemBarStyle.light(actionBarColor, actionBarColor),
@@ -140,6 +102,7 @@ public class MainActivity extends AppCompatActivity
         amountText = findViewById(R.id.amountText);
         chargeButton = findViewById(R.id.btnTrx);
         voidButton = findViewById(R.id.btnVoidTrx);
+        sdkStatusText = findViewById(R.id.sdkStatusText);
 
         chargeButton.setOnClickListener(view -> btnStartOnClick());
         voidButton.setOnClickListener(view -> btnVoidOnClick());
@@ -156,6 +119,67 @@ public class MainActivity extends AppCompatActivity
         findViewById(R.id.keyBackspace).setOnClickListener(v -> onBackspacePressed());
 
         refreshAmount();
+        refreshVoidButton();
+        FasstapManager.getInstance().setListener(this);
+        sdkStatusText.setOnClickListener(v -> {
+            if (!FasstapManager.getInstance().isReady()) {
+                setUpSdk();
+            }
+        });
+
+        if (savedInstanceState == null) {
+            setUpSdk();
+        } else if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            // Recreated, e.g. rotated. An open permission prompt reports back by itself.
+            FasstapManager.getInstance().ensureReady(this);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        FasstapManager manager = FasstapManager.getInstance();
+        if (isFinishing() && manager.isPaymentInFlight()) {
+            // Without this the SDK's payment screen would outlive the screen that opened it.
+            manager.abortPayment();
+        }
+        manager.removeListener(this);
+        if (voidTransactionDialog != null) {
+            voidTransactionDialog.dismiss();
+        }
+        super.onDestroy();
+    }
+
+    /**
+     * Asks for every missing permission up front, then initialises the SDK. Location is
+     * mandatory. Camera is recommended, and asking now avoids a prompt during PIN entry.
+     */
+    private void setUpSdk() {
+        sdkStatusText.setText(R.string.sdk_status_starting);
+        List<String> missing = new ArrayList<>();
+        if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            missing.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+        if (!hasPermission(Manifest.permission.CAMERA)) {
+            missing.add(Manifest.permission.CAMERA);
+        }
+        if (missing.isEmpty()) {
+            FasstapManager.getInstance().ensureReady(this);
+        } else {
+            permissionLauncher.launch(missing.toArray(new String[0]));
+        }
+    }
+
+    private void onPermissionResult(Map<String, Boolean> results) {
+        if (hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            FasstapManager.getInstance().ensureReady(this);
+        } else {
+            onSdkUnavailable(getString(R.string.location_required));
+        }
+    }
+
+    private boolean hasPermission(String permission) {
+        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void onDigitPressed(String digit) {
@@ -184,7 +208,11 @@ public class MainActivity extends AppCompatActivity
         String display = formatAsDecimal(current);
         amountText.setText(display);
         chargeButton.setText(getString(R.string.charge_button_label, display));
-        chargeButton.setEnabled(isAmountValid());
+        chargeButton.setEnabled(isAmountValid() && FasstapManager.getInstance().canStartPayment());
+    }
+
+    private void refreshVoidButton() {
+        voidButton.setEnabled(FasstapManager.getInstance().getLastSale() != null);
     }
 
     private boolean isAmountValid() {
@@ -200,39 +228,6 @@ public class MainActivity extends AppCompatActivity
         String cents = digits.substring(digits.length() - 2);
         String whole = digits.substring(0, digits.length() - 2).replaceFirst("^0+(?=\\d)", "");
         return whole + "." + cents;
-    }
-
-    private void getPermissionFasstap(){
-        try {
-
-             DevLog.d(Constant.TAG, "Get location permission");
-            if (ContextCompat.checkSelfPermission(this,
-                    android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.ACCESS_FINE_LOCATION},
-                        Constant.PERMISSIONS_REQUEST_LOCATION);
-            } else {
-                try {
-                    JSONObject json = new JSONObject();
-                    json.put(Constant.OPERATION_CODE, Constant.PERMISSION_GRANTED_CODE);
-                    json.put(Constant.OPERATION_MSG, Constant.PERMISSION_GRANTED_DESC);
-                } catch (JSONException | RuntimeException e) {
-                    e.printStackTrace();
-                }
-            }
-            DevLog.d(Constant.TAG, "Permission granted");
-
-        } catch (Exception | Error e) {
-            DevLog.d(Constant.TAG, "Error granting permission");
-
-            e.printStackTrace();
-            try {
-                JSONObject json = new JSONObject();
-                json.put(Constant.OPERATION_CODE, Constant.INTERNAL_ERROR_CODE);
-                json.put(Constant.OPERATION_MSG, e.getMessage());
-            } catch (JSONException | RuntimeException exception) {
-                exception.printStackTrace();
-            }
-        }
     }
 
     private void showInfoDialog() {
@@ -265,36 +260,17 @@ public class MainActivity extends AppCompatActivity
             return;
         }
 
-        String amount = formatAsDecimal(current);
-        DevLog.d("Main Activity", "amount: " + amount);
+        SimpleDateFormat dateFormat = new SimpleDateFormat("yyyyMMddHHmmss", Locale.US);
+        String orderId = dateFormat.format(new Date());
+        String displayAmount = getString(R.string.display_amount, formatAsDecimal(current));
 
-        SimpleDateFormat dateFormat = new SimpleDateFormat("yyyyMMddkkmmss");
-        orderId = dateFormat.format(new Date());
-
-        pendingIsVoid = false;
-        showTapCardDialog(amount);
-        FasstapManager.getInstance().setListener(this);
-        FasstapManager.getInstance().startTransaction(MainActivity.this, uniqueId, orderId, toCentsString(amount));
+        // "current" already holds cents, which is what the SDK expects.
+        FasstapManager.getInstance().startPayment(this, orderId, Long.parseLong(current), displayAmount);
+        refreshAmount(); // Disables Charge, so a double tap can't start a second payment.
     }
 
     public void btnVoidOnClick(){
         showVoidTransactionDialog();
-    }
-
-    /** Converts a "whole.cents" decimal amount (e.g. "25.00") into a whole-cents string (e.g. "2500"). */
-    private String toCentsString(String decimalAmount) {
-        if (decimalAmount == null || decimalAmount.isEmpty()) {
-            return "0";
-        }
-        try {
-            BigDecimal cents = new BigDecimal(decimalAmount)
-                    .multiply(BigDecimal.valueOf(100))
-                    .setScale(0, RoundingMode.HALF_UP);
-            return cents.toPlainString();
-        } catch (NumberFormatException e) {
-            DevLog.d(Constant.TAG, "Invalid amount format: " + decimalAmount);
-            return "0";
-        }
     }
 
     private boolean isNfcEnabled() {
@@ -306,7 +282,11 @@ public class MainActivity extends AppCompatActivity
         if (adapter.isEnabled()) {
             return true;
         }
+        showNfcDisabledDialog();
+        return false;
+    }
 
+    private void showNfcDisabledDialog() {
         new AlertDialog.Builder(this)
                 .setMessage(R.string.ALERT_NFC_NOT_ENABLE)
                 .setPositiveButton(R.string.ALERT_BTN_OK, (dialog, which) -> dialog.dismiss())
@@ -329,61 +309,18 @@ public class MainActivity extends AppCompatActivity
                 })
                 .setCancelable(false)
                 .show();
-        return false;
-    }
-
-    private void showTapCardDialog(String amount) {
-        tapCardDialog = new Dialog(this, R.style.TapCardDialogTheme);
-        View view = LayoutInflater.from(this).inflate(R.layout.dialog_tap_card, null);
-
-        ImageView blurBackground = view.findViewById(R.id.dialogBlurBackground);
-        blurBackground.setImageBitmap(createBlurredSnapshot(findViewById(R.id.main)));
-
-        dialogTapSubtitle = view.findViewById(R.id.dialogTapSubtitle);
-        TextView chargeAmountView = view.findViewById(R.id.dialogChargeAmount);
-        chargeAmountView.setText(getString(R.string.dialog_charge_amount, amount));
-
-        View glowRing = view.findViewById(R.id.nfcGlowRing);
-        view.findViewById(R.id.btnDialogCancel).setOnClickListener(v -> abortTransaction());
-
-        tapCardDialog.setContentView(view);
-        tapCardDialog.setCancelable(true);
-        tapCardDialog.setOnDismissListener(d -> {
-            stopGlowPulse();
-            dialogTapSubtitle = null;
-            tapCardDialog = null;
-        });
-        tapCardDialog.show();
-
-        // The dialog's own layout now spans the full window and centers its card with margins,
-        // so the window itself must be full-screen rather than sized to a fraction of the width.
-        Window dialogWindow = tapCardDialog.getWindow();
-        if (dialogWindow != null) {
-            dialogWindow.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
-            WindowCompat.setDecorFitsSystemWindows(dialogWindow, false);
-
-            // This dialog is its own Window, so it doesn't inherit MainActivity's EdgeToEdge
-            // system bar styling - without this it falls back to a transparent nav bar.
-            int barColor = ContextCompat.getColor(this, R.color.colorSurfaceBase);
-            dialogWindow.setStatusBarColor(barColor);
-            dialogWindow.setNavigationBarColor(barColor);
-            WindowInsetsControllerCompat controller =
-                    WindowCompat.getInsetsController(dialogWindow, dialogWindow.getDecorView());
-            controller.setAppearanceLightStatusBars(true);
-            controller.setAppearanceLightNavigationBars(true);
-        }
-
-        startGlowPulse(glowRing);
     }
 
     private void showVoidTransactionDialog() {
+        TapVoidRequest lastSale = FasstapManager.getInstance().getLastSale();
+        if (lastSale == null) {
+            return;
+        }
         voidTransactionDialog = new Dialog(this, R.style.TapCardDialogTheme);
         View view = LayoutInflater.from(this).inflate(R.layout.dialog_void_transaction, null);
 
         ImageView blurBackground = view.findViewById(R.id.dialogVoidBlurBackground);
         blurBackground.setImageBitmap(createBlurredSnapshot(findViewById(R.id.main)));
-
-        dialogVoidSubtitle = view.findViewById(R.id.dialogVoidSubtitle);
 
         EditText edtUniqueId = view.findViewById(R.id.edtVoidUniqueId);
         EditText edtOrderId = view.findViewById(R.id.edtVoidOrderId);
@@ -391,11 +328,11 @@ public class MainActivity extends AppCompatActivity
         EditText edtTransId = view.findViewById(R.id.edtVoidTransId);
         EditText edtAid = view.findViewById(R.id.edtVoidAid);
 
-        edtUniqueId.setText(lastUniqueId);
-        edtOrderId.setText(lastOrderId);
-        edtAmount.setText(lastAmount);
-        edtTransId.setText(lastTransId);
-        edtAid.setText(lastAid);
+        edtUniqueId.setText(lastSale.getUniqueId());
+        edtOrderId.setText(lastSale.getOrderId());
+        edtAmount.setText(lastSale.getAmountMinor());
+        edtTransId.setText(lastSale.getTransId());
+        edtAid.setText(lastSale.getAid());
 
         Button btnProceed = view.findViewById(R.id.btnDialogVoidProceed);
         view.findViewById(R.id.btnDialogVoidCancel).setOnClickListener(v -> voidTransactionDialog.dismiss());
@@ -406,23 +343,24 @@ public class MainActivity extends AppCompatActivity
             String voidTransId = edtTransId.getText().toString().trim();
             String voidAppId = edtAid.getText().toString().trim();
 
-            if (voidUniqueId.isEmpty() || voidOrderId.isEmpty() || voidAmount.isEmpty()) {
-                Toast.makeText(this, "Unique ID, Order ID and Amount are required.", Toast.LENGTH_SHORT).show();
+            if (voidUniqueId.isEmpty() || voidOrderId.isEmpty() || voidAmount.isEmpty()
+                    || voidTransId.isEmpty()) {
+                Toast.makeText(this, R.string.void_fields_required, Toast.LENGTH_SHORT).show();
                 return;
             }
 
             btnProceed.setEnabled(false);
-            pendingIsVoid = true;
-            FasstapManager.getInstance().setListener(this);
-            FasstapManager.getInstance().voidTransaction(voidUniqueId, voidOrderId, voidAmount, voidTransId, voidAppId);
+            // Card scheme and provider aren't editable, so they are only reused for the same sale.
+            TapVoidRequest request = voidTransId.equals(lastSale.getTransId())
+                    ? new TapVoidRequest(voidAmount, voidAppId, voidTransId, voidUniqueId, voidOrderId,
+                            lastSale.getCardScheme(), lastSale.getSdkProvider())
+                    : new TapVoidRequest(voidAmount, voidAppId, voidTransId, voidUniqueId, voidOrderId);
+            FasstapManager.getInstance().voidSale(request);
         });
 
         voidTransactionDialog.setContentView(view);
         voidTransactionDialog.setCancelable(true);
-        voidTransactionDialog.setOnDismissListener(d -> {
-            dialogVoidSubtitle = null;
-            voidTransactionDialog = null;
-        });
+        voidTransactionDialog.setOnDismissListener(d -> voidTransactionDialog = null);
         voidTransactionDialog.show();
 
         Window dialogWindow = voidTransactionDialog.getWindow();
@@ -467,156 +405,124 @@ public class MainActivity extends AppCompatActivity
         return blurred;
     }
 
-    private void abortTransaction(){
-        FasstapManager.getInstance().abortTransaction();
-        dismissTapCardDialog();
-    }
-
-    private void dismissTapCardDialog() {
-        if (tapCardDialog != null) {
-            tapCardDialog.dismiss();
-        }
-    }
-
     private void dismissVoidTransactionDialog() {
         if (voidTransactionDialog != null) {
             voidTransactionDialog.dismiss();
         }
     }
 
-    private void startGlowPulse(View glowView) {
-        if (glowView == null) {
-            return;
-        }
-        glowPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(glowView,
-                PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.15f),
-                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.15f),
-                PropertyValuesHolder.ofFloat(View.ALPHA, 0.5f, 1f));
-        glowPulseAnimator.setDuration(1000);
-        glowPulseAnimator.setRepeatMode(ValueAnimator.REVERSE);
-        glowPulseAnimator.setRepeatCount(ValueAnimator.INFINITE);
-        glowPulseAnimator.start();
+    private void openSuccess(String details, boolean isVoid) {
+        Intent intent = new Intent(this, SuccessPayment.class);
+        intent.putExtra("logger", details);
+        intent.putExtra("isVoid", isVoid);
+        startActivity(intent);
     }
 
-    private void stopGlowPulse() {
-        if (glowPulseAnimator != null) {
-            glowPulseAnimator.cancel();
-            glowPulseAnimator = null;
-        }
-    }
-
-    private void intentSuccess(String transId, String jsonData) {
-        boolean isVoid = pendingIsVoid;
-        new Handler().postDelayed(() -> {
-            Intent intent = new Intent(MainActivity.this, SuccessPayment.class);
-            intent.putExtra("logger", "Trans ID: " + transId + "\n" + jsonData);
-            intent.putExtra("isVoid", isVoid);
-            startActivity(intent);
-        }, 2000);
-    }
-
-    private void intentFail(String logger) {
-        Intent intent = new Intent(MainActivity.this, FailPayment.class);
-        intent.putExtra("logger", logger);
-        intent.putExtra("isVoid", pendingIsVoid);
+    private void openFail(String message, boolean isVoid) {
+        Intent intent = new Intent(this, FailPayment.class);
+        intent.putExtra("message", message);
+        intent.putExtra("isVoid", isVoid);
         startActivity(intent);
     }
 
     @Override
-    public void onTransactionResult(JSONObject json) {
-        runOnUiThread(() -> {
-            if (awaitingSignature) {
-                // Hold the result until the signature pad returns instead of navigating away
-                // while the user is still signing.
-                pendingTransactionResult = json;
-                return;
-            }
-            handleTransactionResult(json);
-        });
+    public void onSdkReady() {
+        sdkStatusText.setText(R.string.sdk_status_ready);
+        refreshAmount();
     }
 
-    private void handleTransactionResult(JSONObject json) {
-        dismissTapCardDialog();
-        dismissVoidTransactionDialog();
-        try {
-            String status = json.getString("statusCode");
-            String operationCode = json.optString(Constant.OPERATION_CODE, "");
-            if (status.equals("00") || status.equals("0")) {
-                if (operationCode.equals(Constant.SUCCESSFULLY_SCAN_CODE)) {
-                    // A completed sale becomes the new "last transaction" available to void.
-                    lastUniqueId = uniqueId;
-                    lastOrderId = orderId;
-                    lastAmount = json.optString("transAmount", "");
-                    lastTransId = json.optString("transID", "");
-                    lastAid = json.optString("appId", "");
-                    voidButton.setEnabled(true);
-                } else if (operationCode.equals(Constant.VOID_APPROVED_CODE)) {
-                    // Already voided - nothing left to void until the next sale.
-                    voidButton.setEnabled(false);
-                }
-                intentSuccess(json.optString("transID", ""), json.toString());
-            } else {
-                intentFail(json.optString("statusMessage", "Transaction failed"));
-            }
-        } catch (JSONException e) {
-            intentFail("Error: " + e.getMessage());
+    @Override
+    public void onSdkUnavailable(String reason) {
+        sdkStatusText.setText(getString(R.string.sdk_status_unavailable, reason));
+        refreshAmount();
+    }
+
+    @Override
+    public void onTerminalIssue(TapTerminalIssue issue) {
+        onSdkUnavailable(issue.getDefaultMessage());
+        showTerminalIssueDialog(issue);
+    }
+
+    private void showTerminalIssueDialog(TapTerminalIssue issue) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(R.string.terminal_issue_title)
+                .setMessage(issue.getDefaultMessage())
+                .setPositiveButton(R.string.ALERT_BTN_OK, null);
+        if (issue.isFixableInSettings()) {
+            builder.setNegativeButton(R.string.BTN_SETTINGS, (dialog, which) -> issue.openSettings(this));
         }
+        builder.show();
     }
 
     @Override
-    public void onCardTapped() {
-        // status text is already driven by onStatusUpdate()
+    public void onPaymentApproved(String purchaseResponse) {
+        onPaymentEnded();
+        openSuccess(purchaseResponse, false);
     }
 
     @Override
-    public void onStatusUpdate(String message) {
-        runOnUiThread(() -> {
-            if (dialogTapSubtitle != null) {
-                dialogTapSubtitle.setText(message);
-            }
-            if (dialogVoidSubtitle != null) {
-                dialogVoidSubtitle.setText(message);
-            }
-        });
+    public void onPaymentCancelled() {
+        onPaymentEnded();
+        Toast.makeText(this, R.string.payment_cancelled, Toast.LENGTH_SHORT).show();
     }
 
     @Override
-    public void onCardTimeout(String operationCode, String operationMessage) {
-        runOnUiThread(() -> {
-            dismissTapCardDialog();
-            dismissVoidTransactionDialog();
-            intentFail(operationMessage + " (" + operationCode + ")");
-        });
+    public void onPaymentFailed(TapPaymentResult.Failure failure) {
+        onPaymentEnded();
+
+        Integer status = failure.getStatus();
+        TapTerminalIssue issue = failure.getTerminalIssue();
+        if (issue != null) {
+            showTerminalIssueDialog(issue);
+            return;
+        }
+        NfcAdapter adapter = NfcAdapter.getDefaultAdapter(this);
+        if (status != null && status == TapPaymentStatus.NFC_UNAVAILABLE
+                && adapter != null && !adapter.isEnabled()) {
+            showNfcDisabledDialog();
+            return;
+        }
+
+        String message = failure.getMessage() != null
+                ? failure.getMessage() : getString(R.string.payment_not_completed);
+        // Bank declines carry their code in the gateway JSON, everything else in the status.
+        String code = FasstapManager.getGatewayCode(failure.getContextual());
+        if (code.isEmpty() && status != null) {
+            code = String.valueOf(status);
+        }
+        openFail(code.isEmpty() ? message : getString(R.string.failure_with_code, message, code), false);
     }
 
     @Override
-    public void onSignatureRequired() {
-        runOnUiThread(() -> {
-            awaitingSignature = true;
-            signatureResultLauncher.launch(new Intent(MainActivity.this, SignatureActivity.class));
-        });
+    public void onPaymentUnconfirmed(FasstapManager.UnconfirmedPayment payment) {
+        onPaymentEnded();
+        int message = payment.checkWithFiuu
+                ? R.string.payment_check_message : R.string.payment_unconfirmed_message;
+        String amount = getString(R.string.display_amount, formatAsDecimal(payment.amountMinor));
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.payment_unconfirmed_title)
+                .setMessage(getString(message, payment.orderId, amount))
+                .setCancelable(false)
+                .setPositiveButton(R.string.payment_unconfirmed_acknowledge, (dialog, which) -> {
+                    FasstapManager.getInstance().acknowledgeUnconfirmed(payment.orderId);
+                    refreshAmount();
+                })
+                .show();
+    }
+
+    private void onPaymentEnded() {
+        refreshAmount();
+        refreshVoidButton();
     }
 
     @Override
-    public void onPinRequired(boolean requiresPin) {
-        // The SDK's native PIN entry screen is drawn behind our dialog's window, so it must be
-        // hidden (not dismissed) while PIN entry is in progress, then restored once it's done.
-        runOnUiThread(() -> {
-            if (requiresPin) {
-                if (tapCardDialog != null) {
-                    tapCardDialog.hide();
-                }
-                if (voidTransactionDialog != null) {
-                    voidTransactionDialog.hide();
-                }
-            } else {
-                if (tapCardDialog != null) {
-                    tapCardDialog.show();
-                }
-                if (voidTransactionDialog != null) {
-                    voidTransactionDialog.show();
-                }
-            }
-        });
+    public void onVoidResult(boolean approved, String message) {
+        dismissVoidTransactionDialog();
+        refreshVoidButton();
+        if (approved) {
+            openSuccess(message, true);
+        } else {
+            openFail(message != null ? message : getString(R.string.void_failed_title), true);
+        }
     }
 }

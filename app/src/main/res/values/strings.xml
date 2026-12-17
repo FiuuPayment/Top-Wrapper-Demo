@@ -1,10 +1,11 @@
 <resources>
     <string name="app_name">Fiuu ToP Demo App</string>
     <string name="ALERT_NFC_NOT_ENABLE">NFC is not enabled. Please enable NFC in the settings screen. </string>
+    <string name="ALERT_BTN_OK">OK</string>
     <string name="BTN_SETTINGS">Settings</string>
     <string name="ALERT_NOT_SUPPORTED_MSG">Not Supported.</string>
     <string name="charge_button_label">CHARGE MYR %1$s</string>
-    <string name="dialog_charge_amount">MYR %1$s</string>
+    <string name="display_amount">MYR %1$s</string>
     <string name="info_button_description">Info</string>
     <string-array name="log_options">
         <item>Show Log</item>
@@ -18,4 +19,20 @@
     <string name="void_success_title">Void Success</string>
     <string name="payment_failed_title">Payment Failed</string>
     <string name="void_failed_title">Void Failed</string>
+    <string name="void_fields_required">Unique ID, Order ID, Amount and Transaction ID are required.</string>
+
+    <string name="sdk_status_starting">Setting up Tap to Pay…</string>
+    <string name="sdk_status_ready">Ready for payment</string>
+    <string name="sdk_status_unavailable">%1$s\nTap here to try again.</string>
+    <string name="location_required">Location permission is required to take payments. If no prompt appears, allow it in the app settings.</string>
+    <string name="terminal_issue_title">Device security check</string>
+
+    <string name="payment_cancelled">Payment cancelled</string>
+    <string name="payment_not_completed">Payment could not be completed</string>
+    <string name="failure_with_code">%1$s (%2$s)</string>
+    <!-- Title and wording are set by the Fiuu integration guide, section 5. -->
+    <string name="payment_unconfirmed_title">Payment Unconfirmed</string>
+    <string name="payment_unconfirmed_message">The bank connection was interrupted.\n\nDo not tap this card again to prevent duplicate charges. Please choose another payment method or ask your supervisor for assistance.\n\nOrder: %1$s\nAmount: %2$s</string>
+    <string name="payment_check_message">The bank sent an unusual reply, so this payment may have gone through.\n\nDo not charge this customer again until Fiuu has checked the order.\n\nOrder: %1$s\nAmount: %2$s</string>
+    <string name="payment_unconfirmed_acknowledge">I understand</string>
 </resources>
