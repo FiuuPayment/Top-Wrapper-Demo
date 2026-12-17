@@ -52,10 +52,11 @@ public class FailPayment extends AppCompatActivity {
         Intent intent = getIntent();
         boolean isVoid = intent.getBooleanExtra("isVoid", false);
 
-        DevLog.d("Transaction", "payment completed");
-
         TextView trxTitle = findViewById(R.id.trxID);
         trxTitle.setText(isVoid ? R.string.void_failed_title : R.string.payment_failed_title);
+
+        TextView failMessage = findViewById(R.id.failMessage);
+        failMessage.setText(intent.getStringExtra("message"));
 
         Button btnBackToMenu = findViewById(R.id.btnMenu);
         btnBackToMenu.setOnClickListener(v -> btnStatusOnClick());

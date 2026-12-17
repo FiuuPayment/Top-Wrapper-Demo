@@ -137,12 +137,24 @@
 
             </LinearLayout>
 
+            <!-- SDK status. Tap to retry when setup failed. -->
+            <TextView
+                android:id="@+id/sdkStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/spacing_md"
+                android:minHeight="48dp"
+                android:gravity="center"
+                android:text="@string/sdk_status_starting"
+                android:textSize="14sp"
+                android:textColor="@color/colorOnSurfaceVariant" />
+
             <!-- Primary settlement CTA -->
             <Button
                 android:id="@+id/btnTrx"
                 android:layout_width="match_parent"
                 android:layout_height="@dimen/cta_min_height"
-                android:layout_marginTop="@dimen/spacing_lg"
+                android:layout_marginTop="@dimen/spacing_sm"
                 android:text="CHARGE MYR 0"
                 android:textAllCaps="false"
                 android:textStyle="bold"
