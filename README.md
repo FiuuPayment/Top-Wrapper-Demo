@@ -10,6 +10,17 @@ Build it on a real NFC device with **your** App ID and credentials. When a tap s
 
 The full integration docs are on the [Fiuu Tap SDK docs site](https://fiuupayment.github.io/Fiuu-Tap-SDK/). This README only covers building and running this app.
 
+| Topic | Page |
+| --- | --- |
+| Registering your app with Fiuu | [App Registration](https://fiuupayment.github.io/Fiuu-Tap-SDK/docs/setup/app-registration) |
+| Setting up the SDK | [Getting Started](https://fiuupayment.github.io/Fiuu-Tap-SDK/docs/getting-started) |
+| Taking a payment | [Start a Transaction](https://fiuupayment.github.io/Fiuu-Tap-SDK/docs/transaction/start-transaction) |
+| Cancelling and voiding | [Cancel & Void](https://fiuupayment.github.io/Fiuu-Tap-SDK/docs/transaction/cancel-transaction) |
+| Unconfirmed payments (`320`) | [Auto-Reversal](https://fiuupayment.github.io/Fiuu-Tap-SDK/docs/auto-reversal) |
+| Result codes | [Status Codes](https://fiuupayment.github.io/Fiuu-Tap-SDK/docs/reference/status-codes) |
+| Moving from the old SDK | [Migration](https://fiuupayment.github.io/Fiuu-Tap-SDK/docs/migration/overview) |
+| Checks before going live | [Merchant Checklist](https://fiuupayment.github.io/Fiuu-Tap-SDK/docs/merchant-checklist) |
+
 ## What you can try
 
 | Flow | How |
